@@ -1038,6 +1038,67 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
   }
 
   @callable()
+  async listPersonasAdmin(): Promise<{ personas: import("./personas.js").Persona[]; active: string | null }> {
+    const { listPersonas, getActivePersona } = await import("./personas.js");
+    const sql = this.sql.bind(this);
+    return { personas: listPersonas(sql), active: getActivePersona(sql)?.id ?? null };
+  }
+
+  /** Installs a persona from the catalogue and switches to it. */
+  @callable()
+  async installPersona(identifier: string, lang?: string): Promise<import("./personas.js").PersonaResult> {
+    const { fetchCatalogPersona, savePersona, setActivePersona } = await import("./personas.js");
+    const sql = this.sql.bind(this);
+    const fetched = await fetchCatalogPersona(identifier, lang);
+    const saved = fetched.ok ? savePersona(sql, fetched.persona) : fetched;
+    if (!saved.ok) return saved;
+    setActivePersona(sql, saved.persona.id);
+    logAudit(sql, "admin.persona.install", saved.persona.id);
+    this.#cachedSystemPrompts.clear();
+    return saved;
+  }
+
+  /** Creates a persona written by the user, or updates it when the id already exists. */
+  @callable()
+  async saveCustomPersona(input: { id?: string; title: string; avatar?: string; description?: string; instructions: string }): Promise<import("./personas.js").PersonaResult> {
+    const { savePersona, slugifyPersonaId } = await import("./personas.js");
+    const sql = this.sql.bind(this);
+    const saved = savePersona(sql, {
+      id: input.id || slugifyPersonaId(input.title),
+      title: input.title,
+      avatar: input.avatar ?? "",
+      description: input.description ?? "",
+      instructions: input.instructions,
+      source: "custom",
+    });
+    if (!saved.ok) return saved;
+    logAudit(sql, "admin.persona.write", saved.persona.id);
+    this.#cachedSystemPrompts.clear();
+    return saved;
+  }
+
+  @callable()
+  async deletePersonaAdmin(id: string): Promise<{ ok: boolean }> {
+    const { deletePersona } = await import("./personas.js");
+    const sql = this.sql.bind(this);
+    const ok = deletePersona(sql, id);
+    if (ok) {
+      logAudit(sql, "admin.persona.delete", id);
+      this.#cachedSystemPrompts.clear();
+    }
+    return { ok };
+  }
+
+  /** Switches to a persona from the library; null returns to the default agent. */
+  @callable()
+  async setActivePersonaAdmin(id: string | null): Promise<{ ok: boolean }> {
+    const { setActivePersona } = await import("./personas.js");
+    const ok = setActivePersona(this.sql.bind(this), id);
+    if (ok) this.#cachedSystemPrompts.clear();
+    return { ok };
+  }
+
+  @callable()
   async listSkillsAdmin(): Promise<{ skills: import("./memory/skills.js").SkillMeta[] }> {
     const { listSkills } = await import("./memory/skills.js");
     return { skills: listSkills(this.sql.bind(this)) };

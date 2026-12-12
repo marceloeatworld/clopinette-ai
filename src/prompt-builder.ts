@@ -10,7 +10,7 @@ import {
   GOOGLE_MODEL_GUIDANCE,
   PLATFORM_HINTS,
 } from "./config/constants.js";
-import { PERSONALITIES } from "./config/personalities.js";
+import { getPersonaOverlay } from "./personas.js";
 import { getPromptMemory } from "./memory/prompt-memory.js";
 import { getSkillsIndex } from "./memory/skills.js";
 import { scanForThreats } from "./memory/security.js";
@@ -70,14 +70,9 @@ export async function buildSystemPrompt(ctx: PromptContext): Promise<string> {
     blocks.push(soulThreat ? `[SOUL.md BLOCKED: ${soulThreat}]` : soulRows[0].value);
   }
 
-  // [1b] Personality preset overlay (from /personality command)
-  const personalityRows = ctx.sql<AgentConfigRow>`
-    SELECT value FROM agent_config WHERE key = 'personality'
-  `;
-  if (personalityRows.length > 0 && personalityRows[0].value) {
-    const preset = PERSONALITIES[personalityRows[0].value];
-    if (preset) blocks.push(preset);
-  }
+  // [1b] Persona overlay: the active persona (from /persona), else the personality preset (from /personality command)
+  const persona = getPersonaOverlay(ctx.sql);
+  if (persona) blocks.push(persona);
 
   // [2] Context files (.clopinette.md) — loaded from R2 user docs
   if (ctx.r2Memories && ctx.userId) {

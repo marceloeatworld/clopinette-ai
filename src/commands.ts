@@ -1,6 +1,7 @@
 import type { SqlFn } from "./config/sql.js";
 import { searchSessions } from "./memory/session-search.js";
 import { PERSONALITIES, PERSONALITY_NAMES } from "./config/personalities.js";
+import { deletePersona, fetchCatalogPersona, getActivePersona, listPersonas, savePersona, setActivePersona } from "./personas.js";
 import { DEFAULT_SOUL_MD, DEFAULT_MODEL, WORKERS_AI_MODELS, isWorkersAiModel } from "./config/constants.js";
 import { buildResearchRewritePrompt } from "./delegation.js";
 import { readMonthlyUsage } from "./enterprise/budget.js";
@@ -72,6 +73,7 @@ export async function handleCommand(
       ctx.sql`DELETE FROM session_messages WHERE session_id = ${ctx.sessionId}`;
       await ctx.clearChatMessages?.();
       ctx.sql`DELETE FROM agent_config WHERE key = 'personality'`;
+      setActivePersona(ctx.sql, null);
       // Make "All pending research purged" true — orphaned queued/running rows would
       // otherwise keep blocking the last-delegate auto-resume for this session.
       // onDelegateComplete handles the missing row gracefully ("row missing" no-op).
@@ -218,6 +220,7 @@ export async function handleCommand(
       resetCompressionState(ctx.sql);
       // Clear personality preset and reset soul to default
       ctx.sql`DELETE FROM agent_config WHERE key = 'personality'`;
+      ctx.sql`DELETE FROM agent_config WHERE key IN ('personas', 'active_persona')`;
       ctx.sql`INSERT OR REPLACE INTO agent_config (key, value, encrypted, updated_at)
         VALUES ('soul_md', ${DEFAULT_SOUL_MD}, 0, datetime('now'))`;
       // Wipe Agents SDK message persistence (this.messages)
@@ -478,8 +481,70 @@ export async function handleCommand(
         return { text: `Unknown personality: \`${name}\`. Use \`/personality\` to see the list.`, handled: true };
       }
       ctx.sql`INSERT OR REPLACE INTO agent_config (key, value) VALUES ('personality', ${name})`;
+      setActivePersona(ctx.sql, null);
       ctx.onCacheInvalidate?.();
       return { text: `Personality set to **${name}**. ${PERSONALITIES[name].slice(0, 80)}...`, handled: true };
+    }
+
+    case "/persona":
+    case "/personas": {
+      const [sub = "", ...rest] = arg.split(/\s+/);
+      const action = sub.toLowerCase();
+      const target = rest.join(" ").trim().toLowerCase();
+
+      if (!action) {
+        const personas = listPersonas(ctx.sql);
+        const active = getActivePersona(ctx.sql);
+        if (personas.length === 0) {
+          return {
+            text: "**Personas**\n\nYour library is empty. Browse the catalogue in the web app (Personas page), or run `/persona install <id>` with an id from it.",
+            handled: true,
+          };
+        }
+        const list = personas.map((persona) => {
+          const marker = persona.id === active?.id ? " **[active]**" : "";
+          return `- ${persona.avatar ? `${persona.avatar} ` : ""}\`${persona.id}\`${marker} — ${persona.title}`;
+        });
+        return {
+          text: `**Personas** (current: \`${active?.id ?? "none"}\`)\n\n${list.join("\n")}\n\nUsage: \`/persona use <id>\`, \`/persona off\`, \`/persona install <id>\`, \`/persona remove <id>\``,
+          handled: true,
+        };
+      }
+
+      if (action === "off" || action === "none") {
+        setActivePersona(ctx.sql, null);
+        ctx.onCacheInvalidate?.();
+        return { text: "Persona switched off. Back to the default agent.", handled: true };
+      }
+
+      if (action === "install" || action === "add") {
+        // Any group member can type commands, and a persona rewrites the owner's prompt.
+        if (ctx.isGroup) return GROUP_REFUSAL;
+        if (!target) return { text: "Usage: `/persona install <id>`", handled: true };
+        const fetched = await fetchCatalogPersona(target);
+        const saved = fetched.ok ? savePersona(ctx.sql, fetched.persona) : fetched;
+        if (!saved.ok) return { text: `Could not install \`${target}\`: ${saved.error}`, handled: true };
+        setActivePersona(ctx.sql, saved.persona.id);
+        ctx.onCacheInvalidate?.();
+        return { text: `Installed **${saved.persona.title}** and switched to it. \`/persona off\` returns to the default agent.`, handled: true };
+      }
+
+      if (action === "remove" || action === "delete") {
+        if (ctx.isGroup) return GROUP_REFUSAL;
+        if (!target) return { text: "Usage: `/persona remove <id>`", handled: true };
+        if (!deletePersona(ctx.sql, target)) return { text: `No persona named \`${target}\` in your library.`, handled: true };
+        ctx.onCacheInvalidate?.();
+        return { text: `Removed \`${target}\`.`, handled: true };
+      }
+
+      // "/persona use <id>" and the shorter "/persona <id>"
+      const id = action === "use" ? target : action;
+      if (!id) return { text: "Usage: `/persona use <id>`", handled: true };
+      if (!setActivePersona(ctx.sql, id)) {
+        return { text: `No persona named \`${id}\` in your library. Run \`/persona\` to see it, or \`/persona install ${id}\` to add it.`, handled: true };
+      }
+      ctx.onCacheInvalidate?.();
+      return { text: `Switched to **${getActivePersona(ctx.sql)?.title ?? id}**.`, handled: true };
     }
 
     case "/note": {
@@ -539,6 +604,7 @@ export async function handleCommand(
           "/soul — Show personality file",
           "/session — Session info and auto-reset config",
           "/personality — Switch personality preset",
+          "/persona — Switch between your personas (/persona install <id> adds one)",
           "/skills — List installed skills",
           "/search <query> — Search past conversations",
           "/note <text> — Save a note (no text = show recent)",

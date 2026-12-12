@@ -642,12 +642,10 @@ async function runPipelineInner(
       const soul = soulRows[0]?.value;
       fastPrompt = soul ? `${DEFAULT_AGENT_IDENTITY}\n\n${soul}` : DEFAULT_AGENT_IDENTITY;
       // Also load personality preset (was missing — caused personality to be ignored on fast path)
-      const personalityRows = ctx.sql<{ value: string }>`SELECT value FROM agent_config WHERE key = 'personality'`;
-      if (personalityRows.length > 0 && personalityRows[0].value) {
-        const { PERSONALITIES } = await import("./config/personalities.js");
-        const preset = PERSONALITIES[personalityRows[0].value];
-        if (preset) fastPrompt += `\n\n${preset}`;
-      }
+      // The overlay is the active persona when there is one, else the preset.
+      const { getPersonaOverlay } = await import("./personas.js");
+      const persona = getPersonaOverlay(ctx.sql);
+      if (persona) fastPrompt += `\n\n${persona}`;
       fastPrompt += `\n\n${buildCurrentContextBlock(ctx.platform)}`;
     }
     if (!ctx.ephemeral) mirrorMessage(ctx.sql, ctx.sessionId, "user", ctx.userText, undefined, undefined, buildVectorCtx(ctx));

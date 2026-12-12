@@ -115,6 +115,7 @@ export async function registerTelegramWebhook(
           { command: "soul", description: "Show personality file" },
           { command: "session", description: "Session info and auto-reset config" },
           { command: "personality", description: "Switch personality preset" },
+          { command: "persona", description: "Switch between your personas" },
           { command: "note", description: "Save a note (or show recent)" },
           { command: "notes", description: "List all notes" },
           { command: "reset", description: "Reset current session" },
