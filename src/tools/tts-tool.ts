@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { TTS_TOKENS_PER_CHAR } from "../config/constants.js";
 import type { ByokMediaConfig } from "../config/types.js";
 
 /**
@@ -110,7 +111,7 @@ export function createTtsTool(
           customMetadata: { type: "tts", voice: voiceName },
         });
 
-        onUsage?.(capped.length * 8, 0, usedModel);
+        onUsage?.(capped.length * TTS_TOKENS_PER_CHAR, 0, usedModel);
 
         return {
           ok: true,

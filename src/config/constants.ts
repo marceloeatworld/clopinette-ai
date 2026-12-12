@@ -41,8 +41,8 @@ export function isWorkersAiModel(model: string): model is WorkersAiModel {
 export const MAX_PERSISTED_MESSAGES = 200;
 
 // Neuron-to-token equivalents for non-LLM Workers AI operations
-export const IMAGE_GEN_TOKEN_EQUIVALENT = 250;
-export const TTS_TOKENS_PER_CHAR = 8;
+export const IMAGE_GEN_TOKEN_EQUIVALENT = 1000;
+export const TTS_TOKENS_PER_CHAR = 16;
 export const WHISPER_TOKENS_PER_KB = 1;
 export const MAX_STEPS = 6; // Force fast conclusions. Budget pressure (enhanceTools): CAUTION at step 4, CRITICAL from step 5.
 

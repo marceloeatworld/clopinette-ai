@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { IMAGE_GEN_TOKEN_EQUIVALENT } from "../config/constants.js";
 import type { ByokMediaConfig } from "../config/types.js";
 
 /**
@@ -118,7 +119,7 @@ export function createImageGenTool(
           },
         });
 
-        onUsage?.(250, 0, usedModel);
+        onUsage?.(IMAGE_GEN_TOKEN_EQUIVALENT, 0, usedModel);
 
         return {
           ok: true,
