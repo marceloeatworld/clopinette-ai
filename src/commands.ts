@@ -73,7 +73,6 @@ export async function handleCommand(
       ctx.sql`DELETE FROM session_messages WHERE session_id = ${ctx.sessionId}`;
       await ctx.clearChatMessages?.();
       ctx.sql`DELETE FROM agent_config WHERE key = 'personality'`;
-      setActivePersona(ctx.sql, null);
       // Make "All pending research purged" true — orphaned queued/running rows would
       // otherwise keep blocking the last-delegate auto-resume for this session.
       // onDelegateComplete handles the missing row gracefully ("row missing" no-op).

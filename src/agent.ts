@@ -5,6 +5,7 @@ import { convertToModelMessages } from "ai";
 import type { GenerateTextOnFinishCallback, ToolSet } from "ai";
 import { deriveMasterKey, encrypt } from "./crypto.js";
 import { logAudit } from "./enterprise/audit.js";
+import { getActivePersonaId, THREAD_DISPLAY_MESSAGES, THREAD_RESEED_MESSAGES } from "./personas.js";
 import { verifyWsToken } from "./token.js";
 import { timingSafeEqual } from "./enterprise/safe-compare.js";
 import { handleTelegramUpdate, sendTelegramMessage } from "./gateway/telegram.js";
@@ -71,6 +72,8 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
    *  capture #sessionId and later turns from OTHER platforms would be written into
    *  its session (wrong platform label, mixed history, mixed token accounting). */
   #sessionPlatform: Platform | null = null;
+  /** Persona the current session belongs to (null = default agent). Each persona has its own thread. */
+  #sessionPersona: string | null = null;
   #userId: string = "default";
   /** Shared mode — group without owner's memory (set per-request via X-Shared-Mode header). */
   #sharedMode = false;
@@ -1089,13 +1092,35 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
     return { ok };
   }
 
-  /** Switches to a persona from the library; null returns to the default agent. */
+  /**
+   * Switches to a persona from the library; null returns to the default agent.
+   * Returns the recent turns of that persona's web thread so the chat can show them.
+   */
   @callable()
-  async setActivePersonaAdmin(id: string | null): Promise<{ ok: boolean }> {
+  async setActivePersonaAdmin(id: string | null): Promise<{ ok: boolean; messages: ThreadMessage[] }> {
     const { setActivePersona } = await import("./personas.js");
     const ok = setActivePersona(this.sql.bind(this), id);
-    if (ok) this.#cachedSystemPrompts.clear();
-    return { ok };
+    if (!ok) return { ok, messages: [] };
+    this.#cachedSystemPrompts.clear();
+    return { ok, messages: this.#threadMessages(id) };
+  }
+
+  /** The persona in use and the recent turns of its web thread. */
+  @callable()
+  async getPersonaThread(): Promise<{ active: string | null; messages: ThreadMessage[] }> {
+    const active = getActivePersonaId(this.sql.bind(this));
+    return { active, messages: this.#threadMessages(active) };
+  }
+
+  /** Recent user and assistant turns of a persona's web conversation, oldest first. */
+  #threadMessages(persona: string | null): ThreadMessage[] {
+    return this.sql<ThreadMessage>`
+      SELECT m.id, m.role, m.content FROM session_messages m
+      JOIN sessions s ON s.id = m.session_id
+      WHERE s.platform = 'websocket' AND s.persona IS ${persona}
+        AND m.role IN ('user', 'assistant') AND m.content != ''
+      ORDER BY m.id DESC LIMIT ${THREAD_DISPLAY_MESSAGES}
+    `.reverse();
   }
 
   @callable()
@@ -2336,24 +2361,26 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
   // ───────────────────────── Private ─────────────────────────
 
   async #ensureSession(platform: Platform): Promise<void> {
-    if (this.#sessionId && this.#sessionPlatform === platform) return;
+    // A persona has its own conversation, so the session is picked per platform AND persona.
+    const persona = getActivePersonaId(this.sql.bind(this));
+    if (this.#sessionId && this.#sessionPlatform === platform && this.#sessionPersona === persona) return;
     // blockConcurrencyWhile prevents two concurrent requests (TG + cron) from both creating sessions
     await this.ctx.blockConcurrencyWhile(async () => {
-      if (this.#sessionId && this.#sessionPlatform === platform) return; // double-check after acquiring lock
+      if (this.#sessionId && this.#sessionPlatform === platform && this.#sessionPersona === persona) return; // double-check after acquiring lock
 
-      // Platform switch or cold start: re-resolve the most recent session FOR THIS
-      // platform. Never reuse another platform's session id.
+      // Platform switch, persona switch or cold start: re-resolve the most recent
+      // session FOR THIS platform and persona. Never reuse another platform's session id.
       this.#sessionId = null;
 
       const recent = this.sql<{ id: string; updated_at: string | null; started_at: string; summary: string | null; total_tokens: number }>`
-        SELECT id, updated_at, started_at, summary, total_tokens FROM sessions WHERE platform = ${platform}
+        SELECT id, updated_at, started_at, summary, total_tokens FROM sessions WHERE platform = ${platform} AND persona IS ${persona}
         ORDER BY started_at DESC LIMIT 1
       `;
 
       if (recent.length > 0) {
         const lastActivity = recent[0].updated_at ?? recent[0].started_at;
         if (this.#shouldResetSession(lastActivity)) {
-          await this.#autoResetSession(recent[0].id, platform);
+          await this.#autoResetSession(recent[0].id, platform, persona);
         } else {
           this.#sessionId = recent[0].id;
           this.setState({
@@ -2368,8 +2395,8 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
 
       if (!this.#sessionId) {
         this.#sessionId = crypto.randomUUID();
-        this.sql`INSERT OR IGNORE INTO sessions (id, platform, model, updated_at)
-          VALUES (${this.#sessionId}, ${platform}, ${this.state.currentModel}, datetime('now'))`;
+        this.sql`INSERT OR IGNORE INTO sessions (id, platform, persona, model, updated_at)
+          VALUES (${this.#sessionId}, ${platform}, ${persona}, ${this.state.currentModel}, datetime('now'))`;
         logAudit(this.sql.bind(this), "session.start", this.#sessionId);
         // Reset compression state for new session to prevent cross-session summary leaks
         const { resetCompressionState } = await import("./compression.js");
@@ -2384,7 +2411,50 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
       }
 
       this.#sessionPlatform = platform;
+      this.#sessionPersona = persona;
+      await this.#syncThread(platform, persona);
     });
+  }
+
+  /**
+   * Runs when a platform's conversation moves to another persona's thread.
+   *
+   * The compression summary describes the thread being left, so it is dropped.
+   * On the web the SDK keeps a single transcript per agent: it is replaced with
+   * the recent turns of the thread being entered, read back from
+   * session_messages where the text of every turn is mirrored. Tool calls and
+   * attachments of the thread being left are not carried over.
+   */
+  async #syncThread(platform: Platform, persona: string | null): Promise<void> {
+    const key = `_thread:${platform}`;
+    const marker = this.sql<{ value: string }>`SELECT value FROM agent_config WHERE key = ${key}`[0]?.value ?? "";
+    if (marker === (persona ?? "")) return;
+
+    const { resetCompressionState } = await import("./compression.js");
+    resetCompressionState(this.sql.bind(this));
+    this.#cachedSystemPrompts.clear();
+
+    if (platform === "websocket") {
+      // Same constraint as the idle reset below: the SDK has already stored the
+      // message that triggered this turn, so it is kept.
+      const current = this.messages[this.messages.length - 1];
+      await this.sessions.session().clearMessages();
+      const rows = this.sql<{ id: number; role: "user" | "assistant"; content: string }>`
+        SELECT id, role, content FROM session_messages
+        WHERE session_id = ${this.#sessionId} AND role IN ('user', 'assistant')
+        ORDER BY id DESC LIMIT ${THREAD_RESEED_MESSAGES}
+      `;
+      const history = rows.reverse().map((row) => ({
+        id: `thread-${row.id}`,
+        role: row.role,
+        parts: [{ type: "text" as const, text: row.content }],
+      }));
+      const next = current?.role === "user" ? [...history, current] : history;
+      if (next.length > 0) await this.persistMessages(next);
+    }
+
+    this.sql`INSERT OR REPLACE INTO agent_config (key, value, encrypted, updated_at)
+      VALUES (${key}, ${persona ?? ""}, 0, datetime('now'))`;
   }
 
   /** Check if a session should be auto-reset based on idle timeout or daily boundary. */
@@ -2414,7 +2484,7 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
   }
 
   /** End old session, flush memory in background, clear SDK messages, create new session. */
-  async #autoResetSession(oldSessionId: string, platform: Platform): Promise<void> {
+  async #autoResetSession(oldSessionId: string, platform: Platform, persona: string | null): Promise<void> {
     // 1. End old session
     this.sql`UPDATE sessions SET ended_at = datetime('now') WHERE id = ${oldSessionId}`;
 
@@ -2457,8 +2527,8 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
 
     // 5. Create new session
     this.#sessionId = crypto.randomUUID();
-    this.sql`INSERT OR IGNORE INTO sessions (id, platform, model, updated_at)
-      VALUES (${this.#sessionId}, ${platform}, ${this.state.currentModel}, datetime('now'))`;
+    this.sql`INSERT OR IGNORE INTO sessions (id, platform, persona, model, updated_at)
+      VALUES (${this.#sessionId}, ${platform}, ${persona}, ${this.state.currentModel}, datetime('now'))`;
 
     // 6. Invalidate cached system prompt + compression state
     this.#cachedSystemPrompts.clear();
@@ -2529,6 +2599,8 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
     )`;
     // Migration: add updated_at for existing DOs (one-time, skips if no NULL rows)
     try { this.sql`ALTER TABLE sessions ADD COLUMN updated_at TEXT`; } catch { /* already exists */ }
+    // Migration: the persona a session belongs to (NULL = default agent)
+    try { this.sql`ALTER TABLE sessions ADD COLUMN persona TEXT`; } catch { /* already exists */ }
     const nullCount = this.sql<{ cnt: number }>`SELECT COUNT(*) as cnt FROM sessions WHERE updated_at IS NULL`;
     if ((nullCount[0]?.cnt ?? 0) > 0) {
       this.sql`UPDATE sessions SET updated_at = started_at WHERE updated_at IS NULL`;
@@ -2725,6 +2797,13 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
 const URL_RE = /^https?:\/\/\S+$/i;
 const BLOCKED_HOSTS = /^(localhost|127\.|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|169\.254\.|0\.|100\.100\.|fd[0-9a-f]{2}:|fc[0-9a-f]{2}:|::1|metadata\.google)/i;
 const MAX_NOTE_LENGTH = 5000;
+
+/** One turn of a persona's web thread, as sent to the web app. */
+interface ThreadMessage {
+  id: number;
+  role: "user" | "assistant";
+  content: string;
+}
 const VALID_SOURCES = new Set(["manual", "chat", "command"]);
 
 function stripHtml(s: string): string {

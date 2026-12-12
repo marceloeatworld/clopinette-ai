@@ -1,10 +1,12 @@
 /**
  * Personas: named instruction sets a user can keep in a library and switch between.
  *
- * A persona changes how the agent behaves, nothing else. Memory, tools, skills and
- * history stay shared, because there is still one agent per user. The active
- * persona's instructions are added to the system prompt where the /personality
- * preset goes, and the two are mutually exclusive.
+ * A persona changes how the agent behaves and has its own conversation: sessions
+ * carry the persona they belong to, so each one keeps a separate thread on every
+ * platform (see #ensureSession in agent.ts). Memory, tools and skills stay shared,
+ * because there is still one agent per user. The active persona's instructions
+ * are added to the system prompt where the /personality preset goes, and the two
+ * are mutually exclusive.
  *
  * Storage is two agent_config rows: `personas` (JSON array of the library) and
  * `active_persona` (the id in use).
@@ -33,6 +35,10 @@ export type PersonaResult = { ok: true; persona: Persona } | { ok: false; error:
 export const MAX_PERSONAS = 30;
 /** Instructions are resent on every turn, so they are capped. */
 export const MAX_PERSONA_INSTRUCTIONS = 12_000;
+/** Turns reloaded into the web transcript when the chat moves to another persona's thread. */
+export const THREAD_RESEED_MESSAGES = 30;
+/** Turns the web app shows when a thread is opened. */
+export const THREAD_DISPLAY_MESSAGES = 40;
 const MAX_TITLE = 80;
 const MAX_DESCRIPTION = 300;
 const MAX_AVATAR = 8;
@@ -52,9 +58,14 @@ export function listPersonas(sql: SqlFn): Persona[] {
   }
 }
 
-export function getActivePersona(sql: SqlFn): Persona | null {
+/** The id of the persona in use, or null for the default agent. One cheap read, safe on every turn. */
+export function getActivePersonaId(sql: SqlFn): string | null {
   const rows = sql<{ value: string }>`SELECT value FROM agent_config WHERE key = 'active_persona'`;
-  const id = rows[0]?.value;
+  return rows[0]?.value || null;
+}
+
+export function getActivePersona(sql: SqlFn): Persona | null {
+  const id = getActivePersonaId(sql);
   if (!id) return null;
   return listPersonas(sql).find((persona) => persona.id === id) ?? null;
 }
