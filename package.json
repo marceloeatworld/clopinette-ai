@@ -15,6 +15,7 @@
     "@cloudflare/ai-chat": "^0.12.6",
     "@cloudflare/codemode": "^0.5.7",
     "@cloudflare/playwright-mcp": "^0.0.6",
+    "@modelcontextprotocol/server": "2.4.0",
     "agents": "^0.36.0",
     "ai": "^7.1.5",
     "fflate": "^0.8.4",
@@ -30,5 +31,9 @@
     "typescript": "^7.0.2",
     "vitest": "^5.1.2",
     "wrangler": "^4.173.1"
+  },
+  "overrides": {
+    "agents": "^0.36.0",
+    "@modelcontextprotocol/sdk": "1.32.2"
   }
 }
