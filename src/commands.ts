@@ -198,18 +198,14 @@ export async function handleCommand(
 
       let totalTokens = 0;
 
-      const lines: string[] = [
-        "**Month usage by model**",
-        "",
-        "| Model | Sessions | Tokens |",
-        "| --- | ---:| ---:|",
-      ];
+      // A list, not a table: Telegram, Discord and WhatsApp show Markdown tables as raw pipes.
+      const lines: string[] = ["**Month usage by model**", ""];
 
       for (const row of perModel) {
         const model = row.model ?? "(unknown)";
         totalTokens += row.tokens;
         const label = model.length > 42 ? model.slice(0, 39) + "..." : model;
-        lines.push(`| \`${label}\` | ${row.sessions} | ${(row.tokens / 1000).toFixed(1)}k |`);
+        lines.push(`- \`${label}\`: ${(row.tokens / 1000).toFixed(1)}k tokens, ${row.sessions} ${row.sessions === 1 ? "session" : "sessions"}`);
       }
 
       lines.push("");
