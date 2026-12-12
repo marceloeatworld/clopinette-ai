@@ -313,6 +313,7 @@ export async function processInteractionDeferred(
     r2Skills: ctx.env.SKILLS,
     onCacheInvalidate: ctx.onCacheInvalidate,
       clearChatMessages: ctx.clearChatMessages,
+    isGroup: !!interaction.guild_id,
   });
 
   if (sharedResult?.handled === false) {
@@ -355,6 +356,7 @@ export async function handleDiscordMessage(
       r2Skills: ctx.env.SKILLS,
       onCacheInvalidate: ctx.onCacheInvalidate,
       clearChatMessages: ctx.clearChatMessages,
+      isGroup: !!message.guild_id,
     });
     if (sharedResult?.handled === true) {
       await sendDiscordMessage(ctx.botToken, channelId, sharedResult.text);

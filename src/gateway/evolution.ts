@@ -142,6 +142,7 @@ export async function handleEvolutionUpdate(
       r2Skills: ctx.env.SKILLS,
       onCacheInvalidate: ctx.onCacheInvalidate,
       clearChatMessages: ctx.clearChatMessages,
+      isGroup,
     });
     if (sharedResult?.handled === true) {
       await sendEvolutionMessage(ctx.apiUrl, ctx.apiKey, ctx.instanceName, remoteJid, sharedResult.text);

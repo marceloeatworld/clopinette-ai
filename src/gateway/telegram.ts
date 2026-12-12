@@ -236,6 +236,7 @@ export async function handleTelegramUpdate(
       r2Skills: ctx.env.SKILLS,
       onCacheInvalidate: ctx.onCacheInvalidate,
       clearChatMessages: ctx.clearChatMessages,
+      isGroup: msg?.chat.type !== "private",
     });
     if (sharedResult?.handled === true) {
       await sendTelegramMessage(botToken, chatId, sharedResult.text, messageId);

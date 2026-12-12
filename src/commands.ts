@@ -24,7 +24,17 @@ export interface CommandContext {
   onCacheInvalidate?: () => void;
   /** Clears the Agents SDK chat transcript (this.messages). Managed by the SDK since agents 0.23. */
   clearChatMessages?: () => Promise<void>;
+  /**
+   * True for group chats and Discord servers. Any member can type commands
+   * there, so destructive commands (/forget, /wipe) are refused.
+   */
+  isGroup?: boolean;
 }
+
+const GROUP_REFUSAL: CommandResult = {
+  text: "This command is disabled in groups. Run it in your private chat with the bot or in the web app.",
+  handled: true,
+};
 
 export interface CommandResult {
   text: string;
@@ -169,10 +179,12 @@ export async function handleCommand(
     }
 
     case "/forget":
+      if (ctx.isGroup) return GROUP_REFUSAL;
       ctx.sql`UPDATE prompt_memory SET content = '', updated_at = datetime('now')`;
       return { text: "Memory cleared. MEMORY.md and USER.md are now empty.", handled: true };
 
     case "/wipe": {
+      if (ctx.isGroup) return GROUP_REFUSAL;
       // Require confirmation: /wipe CONFIRM
       if (arg !== "CONFIRM") {
         return {
