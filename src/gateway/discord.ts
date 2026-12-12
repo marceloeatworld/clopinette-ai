@@ -21,7 +21,7 @@ import type { SqlFn } from "../config/sql.js";
 import type { MediaAsset } from "../config/types.js";
 import type { MediaDelivery } from "../pipeline.js";
 import { downloadAndStore } from "../media/handler.js";
-import { handleCommand } from "../commands.js";
+import { handleCommand, helpButtons, type CommandButton } from "../commands.js";
 import { DiscordProgressController, type DiscordEditResult } from "./discord-progress.js";
 import { resolveGatewayResponseText } from "./response-text.js";
 
@@ -68,6 +68,7 @@ export interface DiscordInteraction {
   member?: { user: DiscordUser };
   user?: DiscordUser;
   data?: {
+    /** Absent on MESSAGE_COMPONENT interactions */
     name: string;
     options?: Array<{ name: string; value: string; type: number }>;
     /** Set on MESSAGE_COMPONENT interactions (type 3, e.g. button clicks) */
@@ -83,6 +84,34 @@ export const LINK_MODE_BUTTONS = [{
     { type: 2, style: 2, label: "Shared (no private memory)", custom_id: "link:shared" },
   ],
 }];
+
+/** Discord allows 5 rows of 5 buttons per message, and 80 characters per label. */
+const MAX_BUTTONS = 25;
+const BUTTONS_PER_ROW = 5;
+const MAX_BUTTON_LABEL = 80;
+
+/**
+ * Button rows for a command reply. Click → type 3 interaction with custom_id
+ * "cmd:<command>", which runs the command (see processInteractionDeferred).
+ * Buttons past the limit are left out; the reply text still shows the commands.
+ */
+function commandComponents(buttons?: CommandButton[]): unknown[] | undefined {
+  if (!buttons?.length) return undefined;
+  const shown = buttons.slice(0, MAX_BUTTONS);
+  const rows: unknown[] = [];
+  for (let i = 0; i < shown.length; i += BUTTONS_PER_ROW) {
+    rows.push({
+      type: 1,
+      components: shown.slice(i, i + BUTTONS_PER_ROW).map((button) => ({
+        type: 2,
+        style: 2,
+        label: button.label.slice(0, MAX_BUTTON_LABEL),
+        custom_id: `cmd:${button.command}`,
+      })),
+    });
+  }
+  return rows;
+}
 
 /**
  * Create a 5-minute link code in KV and return the message to show the user.
@@ -193,6 +222,11 @@ export async function handleDiscordInteraction(
 ): Promise<Response> {
   if (interaction.type === 1) return Response.json({ type: 1 }); // PING
 
+  // Command button (type 3): deferred like a slash command, processed by the caller.
+  if (interaction.type === 3 && interaction.data?.custom_id?.startsWith("cmd:")) {
+    return Response.json({ type: 5 });
+  }
+
   if (interaction.type !== 2 || !interaction.data) {
     return Response.json({ type: 1 });
   }
@@ -247,6 +281,7 @@ export async function handleDiscordInteraction(
           "`/search <query>` — Search conversations",
           "`/session` — Session info",
           "`/personality [name]` — Switch personality",
+          "`/persona` — Choose who you talk to (type it as a message, or use the buttons below)",
           "`/note [text]` — Save or show notes",
           "`/notes` — List all notes",
           "`/reset` — New session",
@@ -256,6 +291,7 @@ export async function handleDiscordInteraction(
           "",
           "Sign up at **clopinette.app**",
         ].join("\n"),
+        components: commandComponents(helpButtons(ctx.sql, "discord")),
         flags: 64,
       },
     });
@@ -275,6 +311,8 @@ export async function processInteractionDeferred(
   interaction: DiscordInteraction,
   ctx: DiscordContext,
 ): Promise<void> {
+  // A command button carries the whole command in its custom_id ("cmd:/persona use x").
+  const buttonCommand = interaction.type === 3 ? interaction.data!.custom_id?.slice("cmd:".length) : undefined;
   const commandName = interaction.data!.name;
   // Join ALL option values so multi-option commands like `/model <provider> <id>`
   // produce `provider id` instead of just the first option's value.
@@ -303,10 +341,11 @@ export async function processInteractionDeferred(
   }
 
   // Shared commands (/status, /memory, /reset, /skills, /search, /session, /personality, /note, /notes)
-  const cmdText = arg ? `/${commandName} ${arg}` : `/${commandName}`;
+  const cmdText = buttonCommand ?? (arg ? `/${commandName} ${arg}` : `/${commandName}`);
   const sharedResult = await handleCommand(cmdText, {
     sql: ctx.sql,
     sessionId: ctx.sessionId,
+    platform: "discord",
     userId: ctx.userId,
     env: ctx.env,
     r2Memories: ctx.r2Memories,
@@ -329,6 +368,7 @@ export async function processInteractionDeferred(
     ctx.applicationId,
     interaction.token,
     sharedResult?.text ?? "Done.",
+    commandComponents(sharedResult?.buttons),
   );
 }
 
@@ -350,6 +390,7 @@ export async function handleDiscordMessage(
     const sharedResult = await handleCommand(text, {
       sql: ctx.sql,
       sessionId: ctx.sessionId,
+      platform: "discord",
       userId: ctx.userId,
       env: ctx.env,
       r2Memories: ctx.r2Memories,
@@ -359,7 +400,7 @@ export async function handleDiscordMessage(
       isGroup: !!message.guild_id,
     });
     if (sharedResult?.handled === true) {
-      await sendDiscordMessage(ctx.botToken, channelId, sharedResult.text);
+      await sendDiscordMessage(ctx.botToken, channelId, sharedResult.text, commandComponents(sharedResult.buttons));
       return;
     }
     if (sharedResult?.handled === false) {
@@ -553,16 +594,19 @@ export async function sendDiscordMessage(
   botToken: string,
   channelId: string,
   text: string,
+  components?: unknown[],
 ): Promise<string | undefined> {
   const chunks = splitMessage(text, MAX_LENGTH);
   let lastMessageId: string | undefined;
 
-  for (const chunk of chunks) {
+  for (const [index, chunk] of chunks.entries()) {
+    // Buttons go under the last chunk only
+    const isLast = index === chunks.length - 1;
     try {
       const resp = await fetch(`${DISCORD_API}/channels/${channelId}/messages`, {
         method: "POST",
         headers: { Authorization: `Bot ${botToken}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ content: chunk }),
+        body: JSON.stringify({ content: chunk, ...(isLast && components && { components }) }),
       });
       if (resp.ok) {
         const data = await resp.json<{ id?: string }>().catch(() => null);
@@ -632,14 +676,17 @@ async function editOriginalResponse(
   applicationId: string,
   interactionToken: string,
   text: string,
+  components?: unknown[],
 ): Promise<void> {
   const chunks = splitMessage(text, MAX_LENGTH);
+  // Buttons go under the last chunk only
+  const withButtons = (index: number) => index === chunks.length - 1 && components ? { components } : {};
 
   // First chunk → edit the original deferred message
   await fetch(`${DISCORD_API}/webhooks/${applicationId}/${interactionToken}/messages/@original`, {
     method: "PATCH",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ content: chunks[0] }),
+    body: JSON.stringify({ content: chunks[0], ...withButtons(0) }),
   });
 
   // Remaining chunks → send as followup messages
@@ -647,7 +694,7 @@ async function editOriginalResponse(
     await fetch(`${DISCORD_API}/webhooks/${applicationId}/${interactionToken}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content: chunks[i] }),
+      body: JSON.stringify({ content: chunks[i], ...withButtons(i) }),
     });
   }
 }

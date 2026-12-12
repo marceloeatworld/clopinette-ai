@@ -2,7 +2,7 @@ import type { SqlFn } from "../config/sql.js";
 import type { MediaAsset } from "../config/types.js";
 import type { MediaDelivery } from "../pipeline.js";
 import { downloadTelegramFile } from "../media/handler.js";
-import { handleCommand } from "../commands.js";
+import { handleCommand, type CommandButton, type CommandContext } from "../commands.js";
 import {
   formatTelegramMessage,
   splitTelegramMessage,
@@ -180,10 +180,30 @@ export async function handleTelegramUpdate(
     return new Response("ok");
   }
 
+  const commandContext = (isGroup: boolean): CommandContext => ({
+    sql: ctx.sql,
+    sessionId: ctx.sessionId,
+    platform: "telegram",
+    userId: ctx.userId,
+    env: ctx.env,
+    r2Memories: ctx.r2Memories,
+    r2Skills: ctx.env.SKILLS,
+    onCacheInvalidate: ctx.onCacheInvalidate,
+    clearChatMessages: ctx.clearChatMessages,
+    isGroup,
+  });
+
   // ── Handle callback queries (inline keyboard buttons) ──
   if (update.callback_query) {
     const cbq = update.callback_query;
-    if (cbq.data === "save_note" && cbq.message) {
+    if (cbq.data?.startsWith("/") && cbq.message) {
+      // A command button (see commandKeyboard): run it as if it had been typed.
+      await answerCallbackQuery(botToken, cbq.id);
+      const result = await handleCommand(cbq.data, commandContext(cbq.message.chat.type !== "private"));
+      if (result?.handled === true) {
+        await sendTelegramMessage(botToken, cbq.message.chat.id, result.text, undefined, commandKeyboard(result.buttons));
+      }
+    } else if (cbq.data === "save_note" && cbq.message) {
       const noteText = cbq.message.text ?? cbq.message.caption ?? "";
       if (noteText.trim()) {
         ctx.sql`INSERT INTO notes (content, source) VALUES (${noteText.trim().slice(0, 5000)}, 'chat')`;
@@ -228,19 +248,9 @@ export async function handleTelegramUpdate(
   // Handle slash commands — shared commands first, then Telegram-specific
   if (text.startsWith("/")) {
     // Shared commands (work on all gateways)
-    const sharedResult = await handleCommand(text, {
-      sql: ctx.sql,
-      sessionId: ctx.sessionId,
-      userId: ctx.userId,
-      env: ctx.env,
-      r2Memories: ctx.r2Memories,
-      r2Skills: ctx.env.SKILLS,
-      onCacheInvalidate: ctx.onCacheInvalidate,
-      clearChatMessages: ctx.clearChatMessages,
-      isGroup: msg?.chat.type !== "private",
-    });
+    const sharedResult = await handleCommand(text, commandContext(msg?.chat.type !== "private"));
     if (sharedResult?.handled === true) {
-      await sendTelegramMessage(botToken, chatId, sharedResult.text, messageId);
+      await sendTelegramMessage(botToken, chatId, sharedResult.text, messageId, commandKeyboard(sharedResult.buttons));
       return new Response("ok");
     }
     if (sharedResult?.handled === false) {
@@ -607,6 +617,28 @@ async function editTelegramMessage(
   } catch {
     return { ok: false, reason: "error" };
   }
+}
+
+// ───────────────────────── Command Buttons ─────────────────────────
+
+/** Telegram refuses callback data over 64 bytes. */
+const MAX_CALLBACK_DATA_BYTES = 64;
+
+/**
+ * Inline keyboard for a command reply, two buttons per row. The callback data
+ * is the command itself, handled in the callback_query branch above. A button
+ * whose command does not fit is left out; the reply text still shows it.
+ */
+function commandKeyboard(buttons?: CommandButton[]): Record<string, unknown> | undefined {
+  const fitting = (buttons ?? []).filter(
+    (button) => new TextEncoder().encode(button.command).length <= MAX_CALLBACK_DATA_BYTES,
+  );
+  if (fitting.length === 0) return undefined;
+  const rows: Array<Array<{ text: string; callback_data: string }>> = [];
+  for (let i = 0; i < fitting.length; i += 2) {
+    rows.push(fitting.slice(i, i + 2).map((button) => ({ text: button.label, callback_data: button.command })));
+  }
+  return { inline_keyboard: rows };
 }
 
 // ───────────────────────── Send Message ─────────────────────────

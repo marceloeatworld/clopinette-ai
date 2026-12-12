@@ -326,8 +326,10 @@ app.post("/webhook/discord", async (c) => {
     return c.json({ type: 7, data: { content, components: [] } });
   }
 
-  // APPLICATION_COMMAND (type 2) — slash commands
-  if (body.type === 2 && body.data) {
+  // APPLICATION_COMMAND (type 2) — slash commands — and command buttons
+  // (type 3, custom_id "cmd:<command>"), which run a command for a linked user.
+  const isCommandButton = body.type === 3 && typeof body.data?.custom_id === "string" && body.data.custom_id.startsWith("cmd:");
+  if ((body.type === 2 && body.data) || isCommandButton) {
     const dcUserId = body.member?.user?.id ?? body.user?.id ?? "";
     if (!dcUserId) return c.json({ type: 4, data: { content: "Could not identify user.", flags: 64 } });
 

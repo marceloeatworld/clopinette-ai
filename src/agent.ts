@@ -501,8 +501,9 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
         const interaction: DiscordInteraction = JSON.parse(rawBody);
         const response = await handleDiscordInteraction(interaction, discordCtx);
 
-        // For deferred responses (type 5), process in background
-        if (interaction.type === 2 && interaction.data && !["link", "help"].includes(interaction.data.name)) {
+        // For deferred responses (type 5), process in background: slash commands
+        // other than /link and /help, and command buttons (type 3).
+        if (interaction.data && (interaction.type === 3 || (interaction.type === 2 && !["link", "help"].includes(interaction.data.name)))) {
           this.ctx.waitUntil(
             processInteractionDeferred(interaction, discordCtx)
               .catch(err => console.error("[discord] interaction error:", err))
@@ -573,6 +574,7 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
     const cmdResult = await handleCommand(cleanUserText, {
       sql: this.sql.bind(this),
       sessionId: this.#sessionId!,
+      platform: "websocket",
       userId: this.#userId,
       env: this.env,
       r2Memories: this.env.MEMORIES,
@@ -769,6 +771,7 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
     const cmdResult = await handleCommand(userText, {
       sql: sqlBound,
       sessionId: this.#sessionId!,
+      platform,
       userId: this.#userId,
       env: this.env,
       r2Memories: this.env.MEMORIES,
@@ -1044,10 +1047,10 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
   async listPersonasAdmin(): Promise<{ personas: import("./personas.js").Persona[]; active: string | null }> {
     const { listPersonas, getActivePersona } = await import("./personas.js");
     const sql = this.sql.bind(this);
-    return { personas: listPersonas(sql), active: getActivePersona(sql)?.id ?? null };
+    return { personas: listPersonas(sql), active: getActivePersona(sql, "websocket")?.id ?? null };
   }
 
-  /** Installs a persona from the catalogue and switches to it. */
+  /** Installs a persona from the catalogue and switches the web chat to it. */
   @callable()
   async installPersona(identifier: string, lang?: string): Promise<import("./personas.js").PersonaResult> {
     const { fetchCatalogPersona, savePersona, setActivePersona } = await import("./personas.js");
@@ -1055,7 +1058,7 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
     const fetched = await fetchCatalogPersona(identifier, lang);
     const saved = fetched.ok ? savePersona(sql, fetched.persona) : fetched;
     if (!saved.ok) return saved;
-    setActivePersona(sql, saved.persona.id);
+    setActivePersona(sql, "websocket", saved.persona.id);
     logAudit(sql, "admin.persona.install", saved.persona.id);
     this.#cachedSystemPrompts.clear();
     return saved;
@@ -1093,22 +1096,23 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
   }
 
   /**
-   * Switches to a persona from the library; null returns to the default agent.
+   * Switches the web chat to a persona from the library; null returns to the
+   * default agent. The chat apps keep their own choice (see /persona).
    * Returns the recent turns of that persona's web thread so the chat can show them.
    */
   @callable()
   async setActivePersonaAdmin(id: string | null): Promise<{ ok: boolean; messages: ThreadMessage[] }> {
     const { setActivePersona } = await import("./personas.js");
-    const ok = setActivePersona(this.sql.bind(this), id);
+    const ok = setActivePersona(this.sql.bind(this), "websocket", id);
     if (!ok) return { ok, messages: [] };
     this.#cachedSystemPrompts.clear();
     return { ok, messages: this.#threadMessages(id) };
   }
 
-  /** The persona in use and the recent turns of its web thread. */
+  /** The persona the web chat is talking to and the recent turns of its thread. */
   @callable()
   async getPersonaThread(): Promise<{ active: string | null; messages: ThreadMessage[] }> {
-    const active = getActivePersonaId(this.sql.bind(this));
+    const active = getActivePersonaId(this.sql.bind(this), "websocket");
     return { active, messages: this.#threadMessages(active) };
   }
 
@@ -2362,7 +2366,7 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
 
   async #ensureSession(platform: Platform): Promise<void> {
     // A persona has its own conversation, so the session is picked per platform AND persona.
-    const persona = getActivePersonaId(this.sql.bind(this));
+    const persona = getActivePersonaId(this.sql.bind(this), platform);
     if (this.#sessionId && this.#sessionPlatform === platform && this.#sessionPersona === persona) return;
     // blockConcurrencyWhile prevents two concurrent requests (TG + cron) from both creating sessions
     await this.ctx.blockConcurrencyWhile(async () => {

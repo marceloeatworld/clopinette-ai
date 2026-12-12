@@ -8,8 +8,9 @@
  * are added to the system prompt where the /personality preset goes, and the two
  * are mutually exclusive.
  *
- * Storage is two agent_config rows: `personas` (JSON array of the library) and
- * `active_persona` (the id in use).
+ * Storage is agent_config rows: `personas` (JSON array of the library) and one
+ * `active_persona:<platform>` row per platform (the id that platform is talking
+ * to), so Telegram can talk to one persona while the web chat talks to another.
  *
  * The catalogue is the LobeChat agents index (lobehub/lobe-chat-agents, MIT).
  * The web app browses the index itself; the core only fetches the one agent a
@@ -17,6 +18,7 @@
  */
 
 import type { SqlFn } from "./config/sql.js";
+import type { Platform } from "./config/types.js";
 import { PERSONALITIES } from "./config/personalities.js";
 import { scanForThreats } from "./memory/security.js";
 
@@ -58,14 +60,24 @@ export function listPersonas(sql: SqlFn): Persona[] {
   }
 }
 
-/** The id of the persona in use, or null for the default agent. One cheap read, safe on every turn. */
-export function getActivePersonaId(sql: SqlFn): string | null {
-  const rows = sql<{ value: string }>`SELECT value FROM agent_config WHERE key = 'active_persona'`;
-  return rows[0]?.value || null;
+const activeKey = (platform: Platform): string => `active_persona:${platform}`;
+
+/**
+ * The id of the persona a platform is talking to, or null for the default agent.
+ * One cheap read, safe on every turn.
+ *
+ * A platform that has never chosen falls back to `active_persona`, the
+ * account-wide row written before the choice became per platform.
+ */
+export function getActivePersonaId(sql: SqlFn, platform: Platform): string | null {
+  const rows = sql<{ key: string; value: string }>`
+    SELECT key, value FROM agent_config WHERE key IN (${activeKey(platform)}, 'active_persona')`;
+  const own = rows.find((row) => row.key !== "active_persona");
+  return (own ?? rows[0])?.value || null;
 }
 
-export function getActivePersona(sql: SqlFn): Persona | null {
-  const id = getActivePersonaId(sql);
+export function getActivePersona(sql: SqlFn, platform: Platform): Persona | null {
+  const id = getActivePersonaId(sql, platform);
   if (!id) return null;
   return listPersonas(sql).find((persona) => persona.id === id) ?? null;
 }
@@ -74,8 +86,8 @@ export function getActivePersona(sql: SqlFn): Persona | null {
  * The text added to the system prompt after SOUL.md: the active persona if there
  * is one, otherwise the /personality preset, otherwise nothing.
  */
-export function getPersonaOverlay(sql: SqlFn): string | null {
-  const persona = getActivePersona(sql);
+export function getPersonaOverlay(sql: SqlFn, platform: Platform): string | null {
+  const persona = getActivePersona(sql, platform);
   if (persona) {
     const threat = scanForThreats(persona.instructions);
     if (threat) return `[PERSONA "${persona.title}" BLOCKED: ${threat}]`;
@@ -136,20 +148,21 @@ export function deletePersona(sql: SqlFn, id: string): boolean {
   const remaining = personas.filter((persona) => persona.id !== id);
   if (remaining.length === personas.length) return false;
   writeBots(sql, remaining);
-  sql`DELETE FROM agent_config WHERE key = 'active_persona' AND value = ${id}`;
+  // Every platform that was talking to it goes back to the default agent.
+  sql`UPDATE agent_config SET value = '' WHERE key LIKE 'active_persona%' AND value = ${id}`;
   return true;
 }
 
-/** Switches to a persona from the library, or back to the default agent with null. */
-export function setActivePersona(sql: SqlFn, id: string | null): boolean {
-  if (id === null) {
-    sql`DELETE FROM agent_config WHERE key = 'active_persona'`;
-    return true;
-  }
-  if (!listPersonas(sql).some((persona) => persona.id === id)) return false;
+/**
+ * Switches one platform to a persona from the library, or back to the default
+ * agent with null. The other platforms keep their own choice.
+ */
+export function setActivePersona(sql: SqlFn, platform: Platform, id: string | null): boolean {
+  if (id !== null && !listPersonas(sql).some((persona) => persona.id === id)) return false;
+  // An empty value is an explicit "default agent": it stops the fallback to the old account-wide row.
   sql`INSERT OR REPLACE INTO agent_config (key, value, encrypted, updated_at)
-    VALUES ('active_persona', ${id}, 0, datetime('now'))`;
-  sql`DELETE FROM agent_config WHERE key = 'personality'`;
+    VALUES (${activeKey(platform)}, ${id ?? ""}, 0, datetime('now'))`;
+  if (id !== null) sql`DELETE FROM agent_config WHERE key = 'personality'`;
   return true;
 }
 

@@ -71,7 +71,7 @@ export async function buildSystemPrompt(ctx: PromptContext): Promise<string> {
   }
 
   // [1b] Persona overlay: the active persona (from /persona), else the personality preset (from /personality command)
-  const persona = getPersonaOverlay(ctx.sql);
+  const persona = getPersonaOverlay(ctx.sql, ctx.platform);
   if (persona) blocks.push(persona);
 
   // [2] Context files (.clopinette.md) — loaded from R2 user docs

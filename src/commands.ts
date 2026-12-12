@@ -1,7 +1,8 @@
 import type { SqlFn } from "./config/sql.js";
 import { searchSessions } from "./memory/session-search.js";
 import { PERSONALITIES, PERSONALITY_NAMES } from "./config/personalities.js";
-import { deletePersona, fetchCatalogPersona, getActivePersona, listPersonas, savePersona, setActivePersona } from "./personas.js";
+import { deletePersona, fetchCatalogPersona, getActivePersona, getActivePersonaId, listPersonas, savePersona, setActivePersona } from "./personas.js";
+import type { Platform } from "./config/types.js";
 import { DEFAULT_SOUL_MD, DEFAULT_MODEL, WORKERS_AI_MODELS, isWorkersAiModel } from "./config/constants.js";
 import { buildResearchRewritePrompt } from "./delegation.js";
 import { readMonthlyUsage } from "./enterprise/budget.js";
@@ -17,6 +18,8 @@ import { resetCompressionState } from "./compression.js";
 export interface CommandContext {
   sql: SqlFn;
   sessionId: string;
+  /** The app the command came from. Each one remembers which persona it talks to. */
+  platform: Platform;
   userId: string;
   env: Env;
   r2Memories?: R2Bucket;
@@ -37,10 +40,46 @@ const GROUP_REFUSAL: CommandResult = {
   handled: true,
 };
 
+/** A button shown under a command reply. Pressing it runs `command` as if the user had typed it. */
+export interface CommandButton {
+  label: string;
+  command: string;
+}
+
 export interface CommandResult {
   text: string;
   /** If true, don't pass this message to the pipeline */
   handled: true;
+  /** Shown by the gateways that have buttons (Telegram, Discord); the others ignore them. */
+  buttons?: CommandButton[];
+}
+
+/** One button per contact: the default agent, then every persona in the library. Empty when there are no personas. */
+function personaButtons(sql: SqlFn, platform: Platform): CommandButton[] {
+  const personas = listPersonas(sql);
+  if (personas.length === 0) return [];
+  const active = getActivePersonaId(sql, platform);
+  const label = (name: string, current: boolean): string => (current ? `${name} (current)` : name);
+  return [
+    { label: label("Clopinette", active === null), command: "/persona off" },
+    ...personas.map((persona) => ({
+      label: label(`${persona.avatar ? `${persona.avatar} ` : ""}${persona.title}`, persona.id === active),
+      command: `/persona use ${persona.id}`,
+    })),
+  ];
+}
+
+/** The buttons under /help: who to talk to, then shortcuts to the commands that take no argument. */
+export function helpButtons(sql: SqlFn, platform: Platform): CommandButton[] {
+  return [
+    ...personaButtons(sql, platform),
+    { label: "Status", command: "/status" },
+    { label: "Memory", command: "/memory" },
+    { label: "Skills", command: "/skills" },
+    { label: "Notes", command: "/notes" },
+    { label: "Usage", command: "/insights" },
+    { label: "Session", command: "/session" },
+  ];
 }
 
 /**
@@ -219,7 +258,7 @@ export async function handleCommand(
       resetCompressionState(ctx.sql);
       // Clear personality preset and reset soul to default
       ctx.sql`DELETE FROM agent_config WHERE key = 'personality'`;
-      ctx.sql`DELETE FROM agent_config WHERE key IN ('personas', 'active_persona')`;
+      ctx.sql`DELETE FROM agent_config WHERE key = 'personas' OR key LIKE 'active_persona%'`;
       ctx.sql`INSERT OR REPLACE INTO agent_config (key, value, encrypted, updated_at)
         VALUES ('soul_md', ${DEFAULT_SOUL_MD}, 0, datetime('now'))`;
       // Wipe Agents SDK message persistence (this.messages)
@@ -480,7 +519,7 @@ export async function handleCommand(
         return { text: `Unknown personality: \`${name}\`. Use \`/personality\` to see the list.`, handled: true };
       }
       ctx.sql`INSERT OR REPLACE INTO agent_config (key, value) VALUES ('personality', ${name})`;
-      setActivePersona(ctx.sql, null);
+      setActivePersona(ctx.sql, ctx.platform, null);
       ctx.onCacheInvalidate?.();
       return { text: `Personality set to **${name}**. ${PERSONALITIES[name].slice(0, 80)}...`, handled: true };
     }
@@ -493,7 +532,7 @@ export async function handleCommand(
 
       if (!action) {
         const personas = listPersonas(ctx.sql);
-        const active = getActivePersona(ctx.sql);
+        const active = getActivePersona(ctx.sql, ctx.platform);
         if (personas.length === 0) {
           return {
             text: "**Personas**\n\nYour library is empty. Browse the catalogue in the web app (Personas page), or run `/persona install <id>` with an id from it.",
@@ -507,13 +546,14 @@ export async function handleCommand(
         return {
           text: `**Personas** (current: \`${active?.id ?? "none"}\`)\n\n${list.join("\n")}\n\nUsage: \`/persona use <id>\`, \`/persona off\`, \`/persona install <id>\`, \`/persona remove <id>\``,
           handled: true,
+          buttons: personaButtons(ctx.sql, ctx.platform),
         };
       }
 
       if (action === "off" || action === "none") {
-        setActivePersona(ctx.sql, null);
+        setActivePersona(ctx.sql, ctx.platform, null);
         ctx.onCacheInvalidate?.();
-        return { text: "Persona switched off. Back to the default agent.", handled: true };
+        return { text: "You are now talking to **Clopinette**, the default agent. Send your message.", handled: true };
       }
 
       if (action === "install" || action === "add") {
@@ -523,7 +563,7 @@ export async function handleCommand(
         const fetched = await fetchCatalogPersona(target);
         const saved = fetched.ok ? savePersona(ctx.sql, fetched.persona) : fetched;
         if (!saved.ok) return { text: `Could not install \`${target}\`: ${saved.error}`, handled: true };
-        setActivePersona(ctx.sql, saved.persona.id);
+        setActivePersona(ctx.sql, ctx.platform, saved.persona.id);
         ctx.onCacheInvalidate?.();
         return { text: `Installed **${saved.persona.title}** and switched to it. \`/persona off\` returns to the default agent.`, handled: true };
       }
@@ -539,11 +579,14 @@ export async function handleCommand(
       // "/persona use <id>" and the shorter "/persona <id>"
       const id = action === "use" ? target : action;
       if (!id) return { text: "Usage: `/persona use <id>`", handled: true };
-      if (!setActivePersona(ctx.sql, id)) {
+      if (!setActivePersona(ctx.sql, ctx.platform, id)) {
         return { text: `No persona named \`${id}\` in your library. Run \`/persona\` to see it, or \`/persona install ${id}\` to add it.`, handled: true };
       }
       ctx.onCacheInvalidate?.();
-      return { text: `Switched to **${getActivePersona(ctx.sql)?.title ?? id}**.`, handled: true };
+      return {
+        text: `You are now talking to **${getActivePersona(ctx.sql, ctx.platform)?.title ?? id}**. Send your message. Your other apps keep their own choice.`,
+        handled: true,
+      };
     }
 
     case "/note": {
@@ -591,7 +634,16 @@ export async function handleCommand(
       return { handled: false, rewriteAs: buildResearchRewritePrompt(arg) };
     }
 
-    case "/help":
+    case "/help": {
+      const personas = listPersonas(ctx.sql);
+      const active = getActivePersonaId(ctx.sql, ctx.platform);
+      const current = (id: string | null): string => (id === active ? " **[current]**" : "");
+      const contacts = personas.length === 0
+        ? ["Only Clopinette for now. Add personas in the web app (Personas page) or with `/persona install <id>`."]
+        : [
+            `- Clopinette, the default agent${current(null)}: \`/persona off\``,
+            ...personas.map((persona) => `- ${persona.avatar ? `${persona.avatar} ` : ""}${persona.title}${current(persona.id)}: \`/persona use ${persona.id}\``),
+          ];
       return {
         text: [
           "**Available commands:**",
@@ -603,7 +655,7 @@ export async function handleCommand(
           "/soul — Show personality file",
           "/session — Session info and auto-reset config",
           "/personality — Switch personality preset",
-          "/persona — Switch between your personas (/persona install <id> adds one)",
+          "/persona — Choose who you talk to in this app (/persona install <id> adds one)",
           "/skills — List installed skills",
           "/search <query> — Search past conversations",
           "/note <text> — Save a note (no text = show recent)",
@@ -612,9 +664,14 @@ export async function handleCommand(
           "/reset — Reset current session",
           "/wipe — Nuclear wipe (memory + sessions + skills + todos)",
           "/help — This help",
+          "",
+          "**Talk to:**",
+          ...contacts,
         ].join("\n"),
         handled: true,
+        buttons: helpButtons(ctx.sql, ctx.platform),
       };
+    }
 
     default:
       return null; // not a recognized command, pass to pipeline

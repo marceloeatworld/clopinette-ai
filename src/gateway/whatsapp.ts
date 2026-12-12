@@ -108,6 +108,7 @@ export async function handleWhatsAppUpdate(
     const sharedResult = await handleCommand(text, {
       sql: ctx.sql,
       sessionId: ctx.sessionId,
+      platform: "whatsapp",
       userId: ctx.userId,
       env: ctx.env,
       r2Memories: ctx.r2Memories,

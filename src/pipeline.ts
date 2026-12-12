@@ -644,7 +644,7 @@ async function runPipelineInner(
       // Also load personality preset (was missing — caused personality to be ignored on fast path)
       // The overlay is the active persona when there is one, else the preset.
       const { getPersonaOverlay } = await import("./personas.js");
-      const persona = getPersonaOverlay(ctx.sql);
+      const persona = getPersonaOverlay(ctx.sql, ctx.platform);
       if (persona) fastPrompt += `\n\n${persona}`;
       fastPrompt += `\n\n${buildCurrentContextBlock(ctx.platform)}`;
     }
