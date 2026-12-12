@@ -120,7 +120,7 @@ Work on every platform (web, Telegram, WhatsApp, Discord).
 
 | Setting | Value |
 |---|---|
-| Workers AI tier | Kimi K3 (default) + Kimi K2.6 + Gemma 4 26B + GLM 4.7 Flash (free for trial / pro) |
+| Workers AI tier | DeepSeek V4.1 Flash (default) + Gemma 4 26B + GLM 4.7 Flash (free for trial / pro) |
 | Internal / auxiliary | Gemma 4 26B — greeting fast path, compression, memory flush, self-learning, web summarization, browser snapshots |
 | BYOK | 13 providers via AI Gateway, per-provider config, cross-provider auxiliary |
 | BYOK enforcement | BYOK plan never touches Workers AI — chat, compression, self-learning, and delegates run on the user's own provider, and managed media (FLUX, Aura, Whisper) is trial/pro only unless the user configures their own media models |

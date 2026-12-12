@@ -1,6 +1,9 @@
 import type { Platform } from "./types.js";
 
+// Kimi K2.6 was removed from Workers AI on 2026-11-20 (HTTP 410). Kept only
+// for the one-time config migrations in agent.ts.
 export const KIMI_MODEL = "@cf/moonshotai/kimi-k2.6";
+export const DEEPSEEK_MODEL = "@cf/deepseek-ai/deepseek-v4.1-flash-1017";
 // Newer catalog entries drop the @cf/ prefix (https://developers.cloudflare.com/ai/models/moonshotai/kimi-k3/)
 export const KIMI_K3_MODEL = "moonshotai/kimi-k3";
 export const GEMMA_MODEL = "@cf/google/gemma-4-26b-a4b-it";
@@ -8,13 +11,14 @@ export const GLM_MODEL = "@cf/zai-org/glm-4.7-flash";
 
 /**
  * DEFAULT_MODEL is the user-facing Workers AI fallback when no explicit model is
- * configured. Trial/pro users start on Kimi.
+ * configured. Trial/pro users start on DeepSeek V4.1 Flash (vision, tools,
+ * 1M context), which replaced Kimi K2.6 after its deprecation.
  *
  * Kimi K3 is a partner model on Cloudflare unified billing. Until that is
  * enabled on the account, env.AI.run("moonshotai/kimi-k3") fails with
- * "2021: Invalid User Credentials" (verified 2026-09-07), so K2.6 stays the default.
+ * "2021: Invalid User Credentials" (verified 2026-09-07).
  */
-export const DEFAULT_MODEL = KIMI_MODEL;
+export const DEFAULT_MODEL = DEEPSEEK_MODEL;
 
 /**
  * AUXILIARY_MODEL is reserved for internal/background work: compression,
@@ -28,7 +32,7 @@ export const AUXILIARY_MODEL = GEMMA_MODEL;
  * Kimi K3 is deliberately excluded (see DEFAULT_MODEL); KIMI_K3_MODEL is only
  * kept for the one-time migration in agent.ts.
  */
-export const WORKERS_AI_MODELS = [KIMI_MODEL, GEMMA_MODEL, GLM_MODEL] as const;
+export const WORKERS_AI_MODELS = [DEEPSEEK_MODEL, GEMMA_MODEL, GLM_MODEL] as const;
 export type WorkersAiModel = typeof WORKERS_AI_MODELS[number];
 export function isWorkersAiModel(model: string): model is WorkersAiModel {
   return (WORKERS_AI_MODELS as readonly string[]).includes(model);

@@ -304,6 +304,18 @@ export class ClopinetteAgent extends AIChatAgent<Env, AgentState> {
       this.sql`INSERT OR REPLACE INTO agent_config (key, value, encrypted, updated_at)
         VALUES ('_migrated_kimi_k3_unavailable_v2', '1', 0, datetime('now'))`;
     }
+
+    // ── one-time: Kimi K2.6 deprecated → DEFAULT_MODEL ──
+    // Workers AI removed K2.6 on 2026-11-20 (HTTP 410). provider.ts already maps
+    // unknown Workers AI ids to DEFAULT_MODEL; clearing the rows keeps /model and
+    // the Provider settings page from showing the dead model.
+    const k26Marker = this.sql<{ value: string }>`SELECT value FROM agent_config WHERE key = '_migrated_kimi_k26_deprecated'`;
+    if (k26Marker.length === 0) {
+      this.sql`DELETE FROM agent_config
+        WHERE key IN ('model', 'model:workers-ai', 'auxiliary_model:workers-ai') AND value = ${KIMI_MODEL}`;
+      this.sql`INSERT OR REPLACE INTO agent_config (key, value, encrypted, updated_at)
+        VALUES ('_migrated_kimi_k26_deprecated', '1', 0, datetime('now'))`;
+    }
   }
 
   async onConnect(
